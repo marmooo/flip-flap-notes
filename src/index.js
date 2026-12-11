@@ -120,7 +120,7 @@ const DEFAULT_CONFIG = {
   laneCount: 4,
   scrollSpeed: 500,
   laneKeys: ["a", "s", "d", "f", "g", "h", "j", "k"],
-  laneColors: [
+  noteColors: [
     "#ff6666",
     "#66ccff",
     "#ffcc66",
@@ -130,8 +130,10 @@ const DEFAULT_CONFIG = {
     "#66ffcc",
     "#ff66cc",
   ],
+  laneBgColor: "#000000",
+  laneStripeColor: "#1a1a1a",
   difficulty: "BASIC",
-  laneOpacity: 0.35, // 0(透明)〜1(最大まで濃い) の通常の opacity と同じスケール
+  laneOpacity: 0.5, // 0(透明)〜1(最大まで濃い) の通常の opacity と同じスケール
   perspectiveEnabled: true, // 遠近感（画面上側が狭くなる表示）のON/OFF
   judgeOffset: 0, // ms (正=遅く/音が遅い環境, 負=早く)
   accentColor: "", // "" = 未設定（currentColor に自動追従。テーマ切替でも見えなくならない）
@@ -184,6 +186,22 @@ function loadConfig() {
       }
       loaded.laneKeys = keys;
     }
+
+    // 旧 laneColors → noteColors への移行
+    if (!Array.isArray(loaded.noteColors) || loaded.noteColors.length === 0) {
+      if (Array.isArray(loaded.laneColors) && loaded.laneColors.length > 0) {
+        loaded.noteColors = loaded.laneColors.slice();
+      } else {
+        loaded.noteColors = [...DEFAULT_CONFIG.noteColors];
+      }
+    }
+    delete loaded.laneColors;
+    if (typeof loaded.laneBgColor !== "string" || !loaded.laneBgColor) {
+      loaded.laneBgColor = DEFAULT_CONFIG.laneBgColor;
+    }
+    if (typeof loaded.laneStripeColor !== "string" || !loaded.laneStripeColor) {
+      loaded.laneStripeColor = DEFAULT_CONFIG.laneStripeColor;
+    }
     return loaded;
   } catch (err) {
     console.warn("Failed to load saved config, falling back to defaults:", err);
@@ -228,6 +246,7 @@ function t(key, vars) {
 }
 
 const canvasWrap = document.getElementById("canvasWrap");
+let laneCanvas = document.getElementById("laneCanvas");
 let noteCanvas = document.getElementById("noteCanvas");
 let particleCanvas = document.getElementById("particleCanvas");
 let uiCanvas = document.getElementById("uiCanvas");
@@ -431,6 +450,8 @@ function resizeCanvases() {
     });
   }
   try {
+    laneCanvas.width = w;
+    laneCanvas.height = h;
     noteCanvas.width = w;
     noteCanvas.height = h;
     particleCanvas.width = w;
@@ -508,7 +529,9 @@ function buildWorkerOptions() {
     // scrollSpeed / noteHeight は論理px（dpr=1基準）。Worker 側で dpr を掛けて描画する。
     scrollSpeed: config.scrollSpeed,
     dpr,
-    laneColors: config.laneColors.slice(0, laneCount),
+    noteColors: (config.noteColors ?? config.laneColors).slice(0, laneCount),
+    laneBgColor: config.laneBgColor ?? "#000000",
+    laneStripeColor: config.laneStripeColor ?? "#1a1a1a",
     keys,
     judgmentWindows: {
       perfect: JUDGMENT_WINDOWS.perfect / 1000,
@@ -579,6 +602,8 @@ function initWorker() {
   const r = canvasWrap.getBoundingClientRect();
   const w = Math.round(r.width * dpr);
   const h = Math.round(r.height * dpr);
+  laneCanvas.width = w;
+  laneCanvas.height = h;
   noteCanvas.width = w;
   noteCanvas.height = h;
   particleCanvas.width = w;
@@ -586,6 +611,7 @@ function initWorker() {
   uiCanvas.width = w;
   uiCanvas.height = h;
 
+  const laneOff = laneCanvas.transferControlToOffscreen();
   const noteOff = noteCanvas.transferControlToOffscreen();
   const particleOff = particleCanvas.transferControlToOffscreen();
   const uiOff = uiCanvas.transferControlToOffscreen();
@@ -594,22 +620,24 @@ function initWorker() {
   worker.postMessage(
     {
       type: "init",
+      laneCanvas: laneOff,
       noteCanvas: noteOff,
       particleCanvas: particleOff,
       uiCanvas: uiOff,
       options: buildWorkerOptions(),
     },
-    [noteOff, particleOff, uiOff],
+    [laneOff, noteOff, particleOff, uiOff],
   );
 }
 
 function replaceCanvases() {
-  for (const id of ["noteCanvas", "particleCanvas", "uiCanvas"]) {
+  for (const id of ["laneCanvas", "noteCanvas", "particleCanvas", "uiCanvas"]) {
     const old = document.getElementById(id);
     const neo = document.createElement("canvas");
     neo.id = id;
     neo.className = old.className;
     old.replaceWith(neo);
+    if (id === "laneCanvas") laneCanvas = neo;
     if (id === "noteCanvas") noteCanvas = neo;
     if (id === "particleCanvas") particleCanvas = neo;
     if (id === "uiCanvas") {
@@ -993,8 +1021,14 @@ function applyConfigToGame(cfg) {
     (cfg.perspectiveEnabled ?? true) !== (config.perspectiveEnabled ?? true) ||
     cfg.scrollSpeed !== config.scrollSpeed ||
     (cfg.laneOpacity ?? 0.35) !== (config.laneOpacity ?? 0.35) ||
-    JSON.stringify(cfg.laneColors?.slice(0, cfg.laneCount)) !==
-      JSON.stringify(config.laneColors?.slice(0, config.laneCount)) ||
+    JSON.stringify(
+        (cfg.noteColors ?? cfg.laneColors)?.slice(0, cfg.laneCount),
+      ) !==
+      JSON.stringify(
+        (config.noteColors ?? config.laneColors)?.slice(0, config.laneCount),
+      ) ||
+    (cfg.laneBgColor ?? "") !== (config.laneBgColor ?? "") ||
+    (cfg.laneStripeColor ?? "") !== (config.laneStripeColor ?? "") ||
     JSON.stringify(cfg.laneKeys?.slice(0, cfg.laneCount)) !==
       JSON.stringify(config.laneKeys?.slice(0, config.laneCount));
 
@@ -1052,7 +1086,12 @@ function applyConfigToGame(cfg) {
       worker?.postMessage({
         type: "updateOptions",
         patch: {
-          laneColors: config.laneColors.slice(0, config.laneCount),
+          noteColors: (config.noteColors ?? config.laneColors).slice(
+            0,
+            config.laneCount,
+          ),
+          laneBgColor: config.laneBgColor ?? "#000000",
+          laneStripeColor: config.laneStripeColor ?? "#1a1a1a",
           keys: config.laneKeys.slice(0, config.laneCount),
           judgeOffset: (config.judgeOffset ?? 0) / 1000,
           uiColor: computeUiColor(),
@@ -1073,7 +1112,12 @@ function applyConfigToGame(cfg) {
       worker.postMessage({
         type: "updateOptions",
         patch: {
-          laneColors: config.laneColors.slice(0, config.laneCount),
+          noteColors: (config.noteColors ?? config.laneColors).slice(
+            0,
+            config.laneCount,
+          ),
+          laneBgColor: config.laneBgColor ?? "#000000",
+          laneStripeColor: config.laneStripeColor ?? "#1a1a1a",
           keys: config.laneKeys.slice(0, config.laneCount),
           judgeOffset: (config.judgeOffset ?? 0) / 1000,
           uiColor: computeUiColor(),
@@ -1617,7 +1661,9 @@ function renderKeyHints() {
       const chip = document.createElement("span");
       chip.className = "lane-key-chip";
       chip.textContent = (config.laneKeys[l] ?? l + 1).toString().toUpperCase();
-      const c = config.laneColors[l % config.laneColors.length];
+      const c = (config.noteColors ?? config.laneColors)[
+        l % (config.noteColors ?? config.laneColors).length
+      ];
       // 色そのものは .lane-key-chip 側の CSS（color-mix + currentColor）で
       // テーマに応じたコントラストに調整されるので、ここではレーン色を変数で渡すだけ。
       chip.style.cssText = `--lane-color:${c}`;
@@ -1702,7 +1748,7 @@ function readLaneKeysFromUI() {
 function readSettingsUI() {
   const gv = (id) => document.getElementById(id)?.value ?? "";
   const colors = [
-    ...document.querySelectorAll("#laneColorPickers input[type=color]"),
+    ...document.querySelectorAll("#noteColorPickers input[type=color]"),
   ]
     .map((i) => i.value);
   return {
@@ -1710,7 +1756,11 @@ function readSettingsUI() {
     laneCount: parseInt(gv("laneCount"), 10) || 4,
     scrollSpeed: parseInt(gv("scrollSpeed"), 10) || 500,
     laneKeys: readLaneKeysFromUI(),
-    laneColors: colors,
+    noteColors: colors,
+    laneBgColor: document.getElementById("laneBgColor")?.value ||
+      config.laneBgColor || "#000000",
+    laneStripeColor: document.getElementById("laneStripeColor")?.value ||
+      config.laneStripeColor || "#1a1a1a",
     // accentColor 用の <input type=color> は常に何らかの16進値を持ってしまう
     // （空値を表現できない）ため、ユーザーが実際に触った場合だけ値を採用し、
     // 触っていなければ既存の config.accentColor（"" = 自動）をそのまま維持する。
@@ -1752,7 +1802,9 @@ function openSettings() {
   configSnapshot = {
     ...config,
     laneKeys: [...config.laneKeys],
-    laneColors: [...config.laneColors],
+    noteColors: [...(config.noteColors ?? config.laneColors ?? [])],
+    laneBgColor: config.laneBgColor ?? "#000000",
+    laneStripeColor: config.laneStripeColor ?? "#1a1a1a",
   };
   settingsDirty = false;
   // 前回の未確定プレビューが残らないようにする
@@ -1791,6 +1843,10 @@ function openSettings() {
     loEl.value = config.laneOpacity ?? 0.35;
     st("laneOpacityVal", (config.laneOpacity ?? 0.35).toFixed(2));
   }
+  const bgEl = document.getElementById("laneBgColor");
+  if (bgEl) bgEl.value = config.laneBgColor || "#000000";
+  const stripeEl = document.getElementById("laneStripeColor");
+  if (stripeEl) stripeEl.value = config.laneStripeColor || "#1a1a1a";
   const acEl = document.getElementById("accentColor");
   if (acEl) {
     // <input type=color> は空値を表示できないため、未設定時は現在の文字色を
@@ -1826,11 +1882,11 @@ function openSettings() {
   }
 
   const colorInputs = document.querySelectorAll(
-    "#laneColorPickers input[type=color]",
+    "#noteColorPickers input[type=color]",
   );
   for (let l = 0; l < colorInputs.length; l++) {
-    colorInputs[l].value = config.laneColors[l] ??
-      DEFAULT_CONFIG.laneColors[l % DEFAULT_CONFIG.laneColors.length];
+    colorInputs[l].value = (config.noteColors ?? config.laneColors)[l] ??
+      DEFAULT_CONFIG.noteColors[l % DEFAULT_CONFIG.noteColors.length];
   }
 
   // 値の代入で input/change が飛ぶ環境向けに、UI 反映後にもう一度クリアする
