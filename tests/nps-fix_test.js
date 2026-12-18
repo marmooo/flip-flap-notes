@@ -1,6 +1,6 @@
 // NPS density fix test for Flip Flap Notes (Deno).
 // Place at the repository root and run: deno test nps-fix_test.js
-import { DIFFICULTIES, thinNotes } from "./src/rhythm-game.js";
+import { DIFFICULTIES, thinNotes } from "../src/rhythm-game.js";
 
 function assert(cond, msg) {
   if (!cond) throw new Error(msg);
