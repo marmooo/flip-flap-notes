@@ -170,7 +170,11 @@ function measureNps(times, duration, windowSec = 4, percentile = 0.7) {
   const hopSec = 1;
   const counts = [];
   let left = 0, right = 0;
-  for (let t = 0; t + windowSec <= duration; t += hopSec) {
+  // duration は「最後の候補 - 最初の候補」のスパンなので、窓も最初の
+  // ノート時刻を起点に取る（0 起点だとイントロ分だけ窓がずれ、末尾が
+  // 測定から漏れる）。
+  const t0 = times[0];
+  for (let t = t0; t + windowSec <= t0 + duration; t += hopSec) {
     while (left < times.length && times[left] < t) left++;
     if (right < left) right = left;
     while (right < times.length && times[right] < t + windowSec) right++;
@@ -215,21 +219,24 @@ function assignLanes(
 ) {
   const laneLastStart = new Float64Array(laneCount).fill(-1e9);
   const laneLastEnd = new Float64Array(laneCount).fill(-1e9);
-  let globalLast = -1e9;
+  // 保持中（HOLD/RELEASE）の終了時刻。TAP は押しっぱなしではないため
+  // 保持数には数えない（レーン占有は laneLastEnd 側で既に効いている）。
+  const laneHeldEnd = new Float64Array(laneCount).fill(-1e9);
+  let nextGlobal = -1e9;
   const result = [];
 
   for (let ci = 0; ci < candidates.length; ci++) {
     const note = candidates[ci];
     const st = note.startTime;
 
-    if (globalInterval > 0 && st - globalLast < globalInterval) continue;
+    if (globalInterval > 0 && st < nextGlobal) continue;
 
     // その時点で保持中（endTimeがまだ来ていない）のレーン数を数える。
     // これに新規の1本を足して maxSimultaneous を超えるなら、このノートは
     // 同時押し数の上限維持のために間引く。
     let heldCount = 0;
     for (let l = 0; l < laneCount; l++) {
-      if (laneLastEnd[l] > st) heldCount++;
+      if (laneHeldEnd[l] > st) heldCount++;
     }
     if (heldCount >= maxSimultaneous) continue;
 
@@ -246,11 +253,18 @@ function assignLanes(
 
     if (bestLane === -1) continue;
 
-    globalLast = st;
+    // 誤差拡散: 仮想スケジュールを globalInterval だけ進める（st + G に
+    // 固定しない）。グリッド上の等間隔ノート列でも、G とグリッド間隔の
+    // 比に応じた割合で間引けるため、中間密度が作れる。スケジュールが
+    // 現在時刻より遅れたままになる場合（長い空白の後）は st + G に
+    // リセットし、空白明けのバーストを防ぐ。
+    const next = nextGlobal + globalInterval;
+    nextGlobal = next < st ? st + globalInterval : next;
     laneLastStart[bestLane] = st;
     laneLastEnd[bestLane] = note.endTime;
 
     const dur = note.endTime - st;
+    if (dur >= HOLD_MIN_DURATION) laneHeldEnd[bestLane] = note.endTime;
     const kind = dur < HOLD_MIN_DURATION
       ? NoteKind.TAP
       : dur < RELEASE_MIN_DURATION
@@ -307,8 +321,17 @@ function computeAdaptiveInterval(
     : 0;
   if (duration <= 0) return { minInterval: 0, globalInterval: 0 };
 
+  // 帯の中央を狙う。グリッド量子化された曲では密度が iv に対して階段状に
+  // 変化し、帯そのものを飛び越えることがある（例: 8分間隔 0.176s の曲は
+  // 5.50nps → 2.75nps と跳び、NORMAL の 3〜4nps を踏まない）。そのため
+  // 中央に最も近い iv を保持して返す（同距離なら疎な側を優先し、帯超過を
+  // 避ける）。保持上限などで帯下限に届かない曲では最も密度の高い iv が
+  // 選ばれ、間引きはほぼ働かない（削る方向にしか働かない設計は維持）。
+  const targetMid = (targetMin + targetMax) / 2;
   let lo = 0.01, hi = 2.0;
-  for (let iter = 0; iter < 18; iter++) {
+  let bestIv = lo;
+  let bestNps = null;
+  for (let iter = 0; iter < 24; iter++) {
     const iv = (lo + hi) / 2;
     const result = assignLanes(
       candidates,
@@ -318,18 +341,27 @@ function computeAdaptiveInterval(
       maxSimultaneous,
     );
     const nps = measureNps(result.map((r) => r.startTime), duration);
-
-    if (nps > targetMax) {
+    if (
+      bestNps === null ||
+      Math.abs(nps - targetMid) < Math.abs(bestNps - targetMid) ||
+      (Math.abs(nps - targetMid) === Math.abs(bestNps - targetMid) &&
+        nps < bestNps)
+    ) {
+      bestIv = iv;
+      bestNps = nps;
+    }
+    if (nps > targetMid) {
       lo = iv; // 密度が高すぎる → もっと間引く（iv を大きく）
-    } else if (nps < targetMin) {
+    } else if (nps < targetMid) {
       hi = iv; // 密度が低すぎる → 間引きを弱める（iv を小さく）
     } else {
-      return { minInterval: iv * laneScale, globalInterval: iv * globalRatio };
+      break;
     }
   }
-  // 帯に収まらず打ち切り：lo（帯を超えない直近の iv）を採用。
-  // 原曲が疎な曲では lo ≈ 探索下限に張り付き、間引きはほぼ働かない。
-  return { minInterval: lo * laneScale, globalInterval: lo * globalRatio };
+  return {
+    minInterval: bestIv * laneScale,
+    globalInterval: bestIv * globalRatio,
+  };
 }
 
 export function thinNotes(
